@@ -22,14 +22,26 @@ TikTok определяет регион не только по IP. Мы про�
 
 ## Установка
 
-### Вариант 1 – с root (Magisk)
+### Вариант 1 – с root (Magisk) ✅ проверено
+
+Проверено на Galaxy S20 FE, Android 16 (UN1CA), Magisk 31.1, Vector v2.2, TikTok 48.0.3.
 
 1. Magisk с включённым Zygisk (Magisk → Настройки → Zygisk).
-2. Установить [Vector](https://github.com/JingMatrix/Vector/releases) (бывший LSPosed) как модуль Magisk, перезагрузить телефон.
+2. Установить [Vector](https://github.com/JingMatrix/Vector/releases) (бывший LSPosed, файл `Vector-*-Release.zip`) как модуль Magisk, перезагрузить телефон.
 3. Скачать `tiktok-region-fix-*.apk` из [Releases](../../releases) и установить.
-4. В менеджере Vector (открывается из уведомления) включить модуль **TikTok Region Fix** и отметить TikTok.
-5. В настройках Android → Приложения → TikTok → «Остановить».
+4. Включить модуль и выбрать TikTok – в менеджере Vector (открывается из уведомления «Vector») или командой:
+
+   ```sh
+   su -c 'sh /data/adb/modules/zygisk_vector/cli modules enable io.github.viteax.ttregion'
+   su -c 'sh /data/adb/modules/zygisk_vector/cli scope set io.github.viteax.ttregion com.zhiliaoapp.musically/0'
+   ```
+
+5. Настройки Android → Приложения → TikTok → «Остановить».
 6. Включить VPN, открыть TikTok, потянуть ленту вниз.
+
+Если лента осталась старой даже с модулем – один раз перерегистрируйте TikTok без SIM-карты: выньте лоток, включите VPN, очистите данные TikTok (Настройки → Приложения → TikTok → Память → Очистить данные), откройте TikTok и войдите в аккаунт. Потом SIM-карту можно вставить обратно – модуль не даст TikTok снова увидеть `ru`.
+
+Проверить, что модуль загрузился: `adb logcat | grep TTRegion` → `TTRegion: active in com.zhiliaoapp.musically -> de`.
 
 ### Вариант 2 – без root (LSPatch)
 
