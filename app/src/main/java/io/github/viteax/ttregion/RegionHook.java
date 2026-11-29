@@ -66,6 +66,7 @@ public class RegionHook implements IXposedHookLoadPackage {
         hookTelephony("getSimOperatorName", OPERATOR);
         hookTelephony("getNetworkOperatorName", OPERATOR);
         hookSystemProperties(lpparam.classLoader);
+        ShareHook.install();
 
         XposedBridge.log(TAG + "active in " + lpparam.packageName + " -> " + COUNTRY);
     }
