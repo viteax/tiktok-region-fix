@@ -93,3 +93,13 @@ APK собирает GitHub Actions (`.github/workflows/build.yml`) на каж�
 Выберите в меню «Поделиться» Telegram или другое приложение – вместо ссылки уйдёт само видео: `.mp4` (H.264) без водяного знака. Ссылку по-прежнему можно взять кнопкой «Копировать ссылку».
 
 Копии лежат в `Movies/TTShare`, те, что старше суток, удаляются при следующей отправке. Фото-посты, эфиры и профили отправляются ссылкой, как раньше. Лог: `adb logcat | grep TTShare`.
+
+### Telegram пишет «Unsupported attachment»
+
+Это не модуль: Telegram не смог создать папку `Android/data/org.telegram.messenger/cache` (в `adb logcat` – `Failed to ensure ...`), держит кэш во внутренней памяти и сам же запрещает отправлять файлы оттуда. Видели на UN1CA. С root:
+
+```sh
+su -c 'b=/data/media/0/Android/data/org.telegram.messenger; mkdir $b/cache; chown $(stat -c %U $b):ext_data_rw $b/cache; chmod 2770 $b/cache'
+```
+
+Потом остановить Telegram и открыть заново.
