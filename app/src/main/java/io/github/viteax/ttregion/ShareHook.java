@@ -272,6 +272,11 @@ final class ShareHook {
         ContentResolver resolver = ctx.getContentResolver();
         Uri collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
         deleteOld(resolver, collection);
+        Uri saved = findSaved(resolver, collection, id);
+        if (saved != null) {
+            XposedBridge.log(TAG + "reusing the saved copy of " + id);
+            return saved;
+        }
 
         IOException last = null;
         // Every entry is a CDN mirror or a fallback rendition of the same video.
@@ -322,6 +327,25 @@ final class ShareHook {
             }
         }
         throw last != null ? last : new IOException("no urls");
+    }
+
+    /** The copy from an earlier share of the same post, so the gallery gets one file per video. */
+    private static Uri findSaved(ContentResolver resolver, Uri collection, String id) {
+        String where = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME
+                + "=? AND " + MediaStore.MediaColumns.IS_PENDING + "=0 AND " + MediaStore.MediaColumns.SIZE + ">0";
+        String[] args = {FOLDER, "tiktok_" + id + ".mp4"};
+        try (android.database.Cursor cursor = resolver.query(
+                collection, new String[]{MediaStore.MediaColumns._ID}, where, args, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                Uri item = ContentUris.withAppendedId(collection, cursor.getLong(0));
+                // The row can outlive a file removed behind MediaStore's back.
+                resolver.openFileDescriptor(item, "r").close();
+                return item;
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "saved copy unusable: " + t);
+        }
+        return null;
     }
 
     /** The shared copies are temporary: drop the ones older than a day. Only touches Movies/TTShare. */
