@@ -68,12 +68,26 @@ function Find-Java {
                            "$env:ProgramFiles\Microsoft\jdk-*\bin\java.exe", "$env:ProgramFiles\Zulu\*\bin\java.exe")) {
         $candidates += Get-ChildItem $pattern -ErrorAction SilentlyContinue | ForEach-Object FullName
     }
+    $candidates += Get-ChildItem "$Cache\jre\*\bin\java.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName
     foreach ($java in $candidates) {
         $v = (Invoke-Native $java @('-version')).Out
         if ($v -match 'version "(\d+)') { if ([int]$Matches[1] -ge 21) { return $java } }
     }
-    Fail ("нужна Java 21 или новее (LSPatch собран под неё). Установите её одной командой и запустите скрипт снова:`n" +
-          "  winget install EclipseAdoptium.Temurin.21.JRE")
+    # LSPatch needs Java 21+. Nothing to install system-wide: a portable JRE goes into the cache folder.
+    Step 'Java 21 не найдена – скачиваю переносную (~50 МБ, в систему не ставится)'
+    $asset = (Invoke-RestMethod -UseBasicParsing ('https://api.adoptium.net/v3/assets/latest/21/hotspot' +
+              '?architecture=x64&image_type=jre&os=windows&vendor=eclipse'))[0].binary.package
+    $zip = Join-Path $Cache $asset.name
+    Get-File $asset.link $zip
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $asset.checksum.ToLower()) {
+        Remove-Item $zip
+        Fail 'у скачанной Java не та контрольная сумма. Запустите ещё раз.'
+    }
+    Expand-Archive $zip -DestinationPath "$Cache\jre" -Force
+    Remove-Item $zip
+    $java = Get-ChildItem "$Cache\jre\*\bin\java.exe" | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $java) { Fail 'не удалось распаковать Java' }
+    return $java
 }
 
 function Get-LSPatch {
@@ -92,10 +106,14 @@ function Get-ModuleApk {
         if (-not (Test-Path $Module)) { Fail "нет файла модуля $Module" }
         return (Resolve-Path $Module).Path
     }
-    $release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
+    # Not /releases/latest: right after a release it kept returning the previous one for minutes.
+    $releases = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=20" -UseBasicParsing `
+        -Headers @{ 'Cache-Control' = 'no-cache'; 'Accept' = 'application/vnd.github+json' }
+    $release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease } |
+        Sort-Object { [datetime]$_.published_at } -Descending | Select-Object -First 1
     $asset = $release.assets | Where-Object { $_.name -like 'tiktok-region-fix-*.apk' } | Select-Object -First 1
     if (-not $asset) { Fail "в последнем релизе $Repo нет APK модуля" }
-    Write-Host "   модуль $($release.tag_name)"
+    Write-Host "   модуль $($release.tag_name)" -ForegroundColor Green
     $dest = Join-Path $Work $asset.name
     Get-File $asset.browser_download_url $dest
     return $dest
