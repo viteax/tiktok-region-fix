@@ -39,6 +39,20 @@ $Work       = Join-Path $Cache ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 function Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 function Fail($text) { Write-Host "`nОшибка: $text" -ForegroundColor Red; exit 1 }
 
+# Plain .NET, not Get-FileHash: started from a PowerShell 7 console, Windows PowerShell inherits
+# PS7's PSModulePath and cannot load the cmdlet.
+function Get-Sha256($path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
+function Expand-Zip($zip, $dest) {   # not Expand-Archive: same module-path problem as Get-FileHash
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+}
+
 function Get-File($url, $dest) {
     Write-Host "   скачиваю $url"
     Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
@@ -55,7 +69,7 @@ function Find-Adb {
     Step 'adb не найден – скачиваю Android platform-tools'
     $zip = Join-Path $Cache 'platform-tools.zip'
     Get-File 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' $zip
-    Expand-Archive $zip -DestinationPath $Cache -Force
+    Expand-Zip $zip $Cache
     Remove-Item $zip
     return "$Cache\platform-tools\adb.exe"
 }
@@ -79,11 +93,11 @@ function Find-Java {
               '?architecture=x64&image_type=jre&os=windows&vendor=eclipse'))[0].binary.package
     $zip = Join-Path $Cache $asset.name
     Get-File $asset.link $zip
-    if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $asset.checksum.ToLower()) {
+    if ((Get-Sha256 $zip) -ne $asset.checksum.ToLower()) {
         Remove-Item $zip
         Fail 'у скачанной Java не та контрольная сумма. Запустите ещё раз.'
     }
-    Expand-Archive $zip -DestinationPath "$Cache\jre" -Force
+    Expand-Zip $zip "$Cache\jre"
     Remove-Item $zip
     $java = Get-ChildItem "$Cache\jre\*\bin\java.exe" | Select-Object -First 1 -ExpandProperty FullName
     if (-not $java) { Fail 'не удалось распаковать Java' }
@@ -93,7 +107,7 @@ function Find-Java {
 function Get-LSPatch {
     $jar = Join-Path $Cache 'lspatch-487.jar'
     if (-not (Test-Path $jar)) { Get-File $LSPatchUrl $jar }
-    $hash = (Get-FileHash $jar -Algorithm SHA256).Hash.ToLower()
+    $hash = Get-Sha256 $jar
     if ($hash -ne $LSPatchSha) {
         Remove-Item $jar
         Fail "у скачанного LSPatch не та контрольная сумма ($hash). Запустите ещё раз."

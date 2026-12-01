@@ -2,6 +2,8 @@
 rem Double-click: patches TikTok on this computer and installs it on the phone connected by USB.
 rem Works on its own: without patch-tiktok.ps1 next to it, downloads the latest one.
 setlocal
+rem Started from a PowerShell 7 console, Windows PowerShell would inherit PS7 module paths and break.
+set "PSModulePath="
 set "PS1=%~dp0patch-tiktok.ps1"
 if exist "%PS1%" goto run
 set "PS1=%LOCALAPPDATA%\tiktok-region-fix\patch-tiktok.ps1"
