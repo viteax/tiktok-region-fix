@@ -62,20 +62,47 @@ final class ShareHook {
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                synchronized (ShareHook.class) {
-                    if (installed) {
-                        return;
-                    }
-                    installed = true;
-                }
-                try {
-                    hookSharePackage(((Context) param.args[0]).getClassLoader());
-                    hookStartActivity();
-                } catch (Throwable t) {
-                    XposedBridge.log(TAG + "install failed: " + t);
-                }
+                setUp((Context) param.args[0]);
             }
         });
+        // Fallback: if the framework loaded us after attach (seen with some LSPatch setups),
+        // the first screen still sets everything up.
+        XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                setUp((Context) param.thisObject);
+            }
+        });
+    }
+
+    private static void setUp(Context ctx) {
+        synchronized (ShareHook.class) {
+            if (installed) {
+                return;
+            }
+            installed = true;
+        }
+        try {
+            hookSharePackage(ctx.getClassLoader());
+            hookStartActivity();
+            XposedBridge.log(TAG + "ready in TikTok " + tiktokVersion(ctx));
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "install failed in TikTok " + tiktokVersion(ctx) + ": " + t);
+            // Without adb nobody sees the log, so say it on screen: otherwise sharing silently stays a link.
+            String text = "TikTok Region Fix: отправка видео файлом не работает с TikTok " + tiktokVersion(ctx)
+                    + ", будет уходить ссылка (" + t.getClass().getSimpleName() + ": " + t.getMessage() + ")";
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    () -> Toast.makeText(app, text, Toast.LENGTH_LONG).show(), 3000);
+        }
+    }
+
+    private static String tiktokVersion(Context ctx) {
+        try {
+            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
     }
 
     private static void hookSharePackage(ClassLoader cl) {
