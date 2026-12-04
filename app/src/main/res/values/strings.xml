@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TikTok Region Fix</string>
-    <string name="description">TikTok sees a German SIM card and network instead of the real one, so the feed is no longer the restricted Russian one. Also shares videos as a file without watermark instead of a link. Affects TikTok only.</string>
+    <string name="description">TikTok sees a German SIM card and network instead of the real one, so the feed is no longer the restricted Russian one. Turns off TikTok analytics (event tracking, performance and crash monitoring, AppsFlyer, Firebase). Also shares videos as a file without watermark instead of a link. Affects TikTok only.</string>
     <string-array name="scope">
         <item>com.zhiliaoapp.musically</item>
         <item>com.ss.android.ugc.trill</item>

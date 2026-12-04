@@ -1,7 +1,6 @@
 package io.github.viteax.ttregion;
 
 import android.app.Activity;
-import android.app.Application;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -57,25 +56,8 @@ final class ShareHook {
     private ShareHook() {
     }
 
-    static void install() {
-        // TikTok's classes are reliably loadable only once the Application is attached.
-        XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                setUp((Context) param.args[0]);
-            }
-        });
-        // Fallback: if the framework loaded us after attach (seen with some LSPatch setups),
-        // the first screen still sets everything up.
-        XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                setUp((Context) param.thisObject);
-            }
-        });
-    }
-
-    private static void setUp(Context ctx) {
+    /** Called once TikTok's classes are loadable (see RegionHook); later calls do nothing. */
+    static void setUp(Context ctx) {
         synchronized (ShareHook.class) {
             if (installed) {
                 return;

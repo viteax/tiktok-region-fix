@@ -1,10 +1,15 @@
 package io.github.viteax.ttregion;
 
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.os.Bundle;
 import android.telephony.TelephonyManager;
 
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -21,6 +26,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * TikTok picks the content region from the SIM/network country, not from the IP address,
  * so a VPN alone keeps the restricted Russian feed. Only TikTok's own process is affected;
  * every other app keeps seeing the real SIM.
+ *
+ * Also loads the other parts: TelemetryHook (analytics off) and ShareHook (share the video file).
  */
 public class RegionHook implements IXposedHookLoadPackage {
 
@@ -66,9 +73,56 @@ public class RegionHook implements IXposedHookLoadPackage {
         hookTelephony("getSimOperatorName", OPERATOR);
         hookTelephony("getNetworkOperatorName", OPERATOR);
         hookSystemProperties(lpparam.classLoader);
-        ShareHook.install();
+        TelemetryHook.setUp(lpparam.packageName, null, null);
+        hookStartup();
 
         XposedBridge.log(TAG + "active in " + lpparam.packageName + " -> " + COUNTRY);
+    }
+
+    private static List<XC_MethodHook.Unhook> startupHooks;
+
+    /**
+     * TikTok's classes are reliably loadable only once the Application is attached; with some LSPatch
+     * setups we are loaded after attach, so the first screen is the fallback. Both hooks are removed
+     * once everything is set up – otherwise they would run on every screen for nothing.
+     */
+    private static void hookStartup() {
+        XC_MethodHook onAttach = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                // The Application subclass comes from TikTok's own loader (also under LSPatch), and
+                // hooking before attach catches the events TikTok sends from attachBaseContext.
+                TelemetryHook.setUp(null, param.thisObject.getClass().getClassLoader(), null);
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                started((Context) param.thisObject);
+            }
+        };
+        XC_MethodHook onCreate = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                started((Context) param.thisObject);
+            }
+        };
+        startupHooks = Arrays.asList(
+                XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, onAttach),
+                XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, onCreate));
+    }
+
+    private static synchronized void started(Context ctx) {
+        if (startupHooks == null) {
+            return;
+        }
+        TelemetryHook.setUp(null, ctx.getClassLoader(), ctx);
+        ShareHook.setUp(ctx);
+        if (TelemetryHook.done() || ctx instanceof Activity) {
+            for (XC_MethodHook.Unhook u : startupHooks) {
+                u.unhook();
+            }
+            startupHooks = null;
+        }
     }
 
     private static void hookTelephony(String method, String value) {
