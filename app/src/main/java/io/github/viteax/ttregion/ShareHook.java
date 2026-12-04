@@ -14,6 +14,10 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
@@ -24,7 +28,11 @@ import java.lang.reflect.Modifier;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -38,6 +46,9 @@ import de.robv.android.xposed.XposedHelpers;
  * 3. Download the clean video, put it into MediaStore and re-send the same intent with the file.
  *
  * Anything unexpected (photo post, live, profile, download error) leaves TikTok's link sharing as is.
+ *
+ * "Download" in the same sheet saves the clean video to Movies/TikTok instead of TikTok's own copy,
+ * which has a watermark and an end card burned in on the phone.
  */
 final class ShareHook {
 
@@ -46,6 +57,10 @@ final class ShareHook {
     private static final String AWEME_PACKAGE = "com.ss.android.ugc.aweme.share.improve.pkg.AwemeSharePackage";
     private static final String HANDLED = "ttshare_handled";
     private static final String FOLDER = Environment.DIRECTORY_MOVIES + "/TTShare/";
+    private static final String SAVE_FOLDER = Environment.DIRECTORY_MOVIES + "/TikTok/";
+    /** The sheet's "Download" item; the UI languages used in the family. */
+    private static final Set<String> DOWNLOAD_LABELS = new HashSet<>(Arrays.asList(
+            "download", "save video", "скачать", "сохранить", "сохранить видео", "загрузить"));
     private static final long SHEET_TTL_MS = 60_000;
     private static final long KEEP_FILES_SEC = 24 * 60 * 60;
 
@@ -67,6 +82,7 @@ final class ShareHook {
         try {
             hookSharePackage(ctx.getClassLoader());
             hookStartActivity();
+            hookDownloadClick();
             XposedBridge.log(TAG + "ready in TikTok " + tiktokVersion(ctx));
         } catch (Throwable t) {
             XposedBridge.log(TAG + "install failed in TikTok " + tiktokVersion(ctx) + ": " + t);
@@ -199,7 +215,7 @@ final class ShareHook {
         sharedAweme = null;
         new Thread(() -> {
             try {
-                Uri file = download(app, urls, id);
+                Uri file = download(app, urls, id, FOLDER, true);
                 main.post(() -> launch(ctx, app, withFile(send, file, chooser)));
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "download failed: " + t);
@@ -244,6 +260,118 @@ final class ShareHook {
         }
     }
 
+    /** A tap on "Download" in the share sheet of a video: save the clean file ourselves. */
+    private static void hookDownloadClick() {
+        XposedHelpers.findAndHookMethod(View.class, "performClick", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                Object pending = sharedAweme;
+                if (pending == null || System.currentTimeMillis() - sharedAt > SHEET_TTL_MS) {
+                    return;
+                }
+                View item = (View) param.thisObject;
+                CharSequence label = label(item, 3);
+                if (label == null || !DOWNLOAD_LABELS.contains(label.toString().trim().toLowerCase(Locale.ROOT))) {
+                    return;
+                }
+                Object aweme = ((Pending) pending).aweme();
+                if (aweme == null || call(aweme, "getPhotoModeImageInfo") != null) {
+                    return; // photo posts: TikTok's own download
+                }
+                // Saving may use HEVC (1080p where H.264 stops at 576p); sharing stays H.264 for old players.
+                List<String> urls = bestUrls(aweme, true);
+                if (urls.isEmpty()) {
+                    return;
+                }
+                param.setResult(true);
+                closeSheet(item);
+                save(item.getContext(), urls, String.valueOf(call(aweme, "getAid")));
+            }
+        });
+    }
+
+    private static void save(Context ctx, List<String> urls, String id) {
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        Handler main = new Handler(Looper.getMainLooper());
+        Toast.makeText(app, "Сохраняю видео…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                download(app, urls, id, SAVE_FOLDER, false);
+                main.post(() -> Toast.makeText(app, "Сохранено в Movies/TikTok", Toast.LENGTH_SHORT).show());
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "save failed: " + t);
+                main.post(() -> Toast.makeText(app, "Не вышло сохранить видео (проверьте VPN)", Toast.LENGTH_LONG).show());
+            }
+        }, "TTSave").start();
+    }
+
+    /** The item's visible text: the view itself or a TextView inside it. */
+    private static CharSequence label(View v, int depth) {
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            return t != null && t.length() > 0 ? t : null;
+        }
+        if (v.getContentDescription() != null && v.getContentDescription().length() > 0) {
+            return v.getContentDescription();
+        }
+        if (depth > 0 && v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                CharSequence t = label(g.getChildAt(i), depth - 1);
+                if (t != null) {
+                    return t;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Like the Back key: the sheet is a dialog or a fragment, both close on it. */
+    private static void closeSheet(View item) {
+        try {
+            View root = item.getRootView();
+            root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK));
+            root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK));
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "sheet not closed: " + t);
+        }
+    }
+
+    /** The highest-bitrate rendition first (H.264 only unless hevc), then the usual playback addresses. */
+    private static List<String> bestUrls(Object aweme, boolean hevc) {
+        List<String> out = new ArrayList<>();
+        Object video = call(aweme, "getVideo");
+        Object rates = video == null ? null : call(video, "getBitRate");
+        if (rates instanceof List) {
+            Object best = null;
+            int bestRate = -1;
+            for (Object r : (List<?>) rates) {
+                Object codec = r == null ? null : call(r, "isBytevc1");
+                Object rate = r == null ? null : call(r, "getBitRate");
+                boolean usable = hevc || Integer.valueOf(0).equals(codec);
+                if (usable && rate instanceof Integer && (Integer) rate > bestRate) {
+                    best = r;
+                    bestRate = (Integer) rate;
+                }
+            }
+            Object address = best == null ? null : call(best, "getPlayAddr");
+            Object list = address == null ? null : call(address, "getUrlList");
+            if (list instanceof List) {
+                for (Object url : (List<?>) list) {
+                    if (url instanceof String && ((String) url).startsWith("http")) {
+                        out.add((String) url);
+                    }
+                }
+            }
+        }
+        for (String url : videoUrls(aweme)) {
+            if (!out.contains(url)) {
+                out.add(url);
+            }
+        }
+        return out;
+    }
+
     /** Clean playback addresses, H.264 first; getDownloadAddr is the watermarked one and is not used. */
     private static List<String> videoUrls(Object aweme) {
         List<String> out = new ArrayList<>();
@@ -274,14 +402,17 @@ final class ShareHook {
         }
     }
 
-    private static Uri download(Context ctx, List<String> urls, String id) throws IOException {
+    private static Uri download(Context ctx, List<String> urls, String id, String folder, boolean temporary)
+            throws IOException {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw new IOException("needs Android 10+");
         }
         ContentResolver resolver = ctx.getContentResolver();
         Uri collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-        deleteOld(resolver, collection);
-        Uri saved = findSaved(resolver, collection, id);
+        if (temporary) {
+            deleteOld(resolver, collection);
+        }
+        Uri saved = findSaved(resolver, collection, id, folder);
         if (saved != null) {
             XposedBridge.log(TAG + "reusing the saved copy of " + id);
             return saved;
@@ -293,7 +424,7 @@ final class ShareHook {
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, "tiktok_" + id + ".mp4");
             values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             Uri item = resolver.insert(collection, values);
             if (item == null) {
@@ -339,10 +470,10 @@ final class ShareHook {
     }
 
     /** The copy from an earlier share of the same post, so the gallery gets one file per video. */
-    private static Uri findSaved(ContentResolver resolver, Uri collection, String id) {
+    private static Uri findSaved(ContentResolver resolver, Uri collection, String id, String folder) {
         String where = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME
                 + "=? AND " + MediaStore.MediaColumns.IS_PENDING + "=0 AND " + MediaStore.MediaColumns.SIZE + ">0";
-        String[] args = {FOLDER, "tiktok_" + id + ".mp4"};
+        String[] args = {folder, "tiktok_" + id + ".mp4"};
         try (android.database.Cursor cursor = resolver.query(
                 collection, new String[]{MediaStore.MediaColumns._ID}, where, args, null)) {
             if (cursor != null && cursor.moveToFirst()) {

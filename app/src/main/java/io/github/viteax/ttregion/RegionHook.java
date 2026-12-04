@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.os.Bundle;
+import android.telephony.ServiceState;
 import android.telephony.TelephonyManager;
 
 import java.util.Arrays;
@@ -27,7 +28,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * so a VPN alone keeps the restricted Russian feed. Only TikTok's own process is affected;
  * every other app keeps seeing the real SIM.
  *
- * Also loads the other parts: TelemetryHook (analytics off) and ShareHook (share the video file).
+ * Also loads the other parts: TelemetryHook (analytics off), PrivacyHook (clipboard, apps, location),
+ * FeedHook (ads, tabs, quality, clean saving), StorageHook (unneeded downloads) and ShareHook
+ * (share the video file).
  */
 public class RegionHook implements IXposedHookLoadPackage {
 
@@ -72,8 +75,10 @@ public class RegionHook implements IXposedHookLoadPackage {
         hookTelephony("getNetworkOperator", MCC_MNC);
         hookTelephony("getSimOperatorName", OPERATOR);
         hookTelephony("getNetworkOperatorName", OPERATOR);
+        hookServiceState();
         hookSystemProperties(lpparam.classLoader);
         TelemetryHook.setUp(lpparam.packageName, null, null);
+        PrivacyHook.setUp(lpparam.packageName);
         hookStartup();
 
         XposedBridge.log(TAG + "active in " + lpparam.packageName + " -> " + COUNTRY);
@@ -92,7 +97,10 @@ public class RegionHook implements IXposedHookLoadPackage {
             protected void beforeHookedMethod(MethodHookParam param) {
                 // The Application subclass comes from TikTok's own loader (also under LSPatch), and
                 // hooking before attach catches the events TikTok sends from attachBaseContext.
-                TelemetryHook.setUp(null, param.thisObject.getClass().getClassLoader(), null);
+                ClassLoader cl = param.thisObject.getClass().getClassLoader();
+                TelemetryHook.setUp(null, cl, null);
+                StorageHook.setUp(cl, null);
+                FeedHook.setUp(cl);
             }
 
             @Override
@@ -116,6 +124,8 @@ public class RegionHook implements IXposedHookLoadPackage {
             return;
         }
         TelemetryHook.setUp(null, ctx.getClassLoader(), ctx);
+        StorageHook.setUp(ctx.getClassLoader(), ctx);
+        FeedHook.setUp(ctx.getClassLoader());
         ShareHook.setUp(ctx);
         if (TelemetryHook.done() || ctx instanceof Activity) {
             for (XC_MethodHook.Unhook u : startupHooks) {
@@ -134,6 +144,17 @@ public class RegionHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable t) {
             XposedBridge.log(TAG + "failed to hook " + method + ": " + t);
+        }
+    }
+
+    /** ServiceState (TelephonyManager.getServiceState) carries the registered network's operator too. */
+    private static void hookServiceState() {
+        try {
+            XposedBridge.hookAllMethods(ServiceState.class, "getOperatorNumeric", XC_MethodReplacement.returnConstant(MCC_MNC));
+            XposedBridge.hookAllMethods(ServiceState.class, "getOperatorAlphaLong", XC_MethodReplacement.returnConstant(OPERATOR));
+            XposedBridge.hookAllMethods(ServiceState.class, "getOperatorAlphaShort", XC_MethodReplacement.returnConstant(OPERATOR));
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "failed to hook ServiceState: " + t);
         }
     }
 

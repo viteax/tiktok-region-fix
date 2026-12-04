@@ -49,6 +49,15 @@ final class TelemetryHook {
             "/tiktok/v1/screen_time/upload", // usage time
     };
 
+    /** Not telemetry, but not wanted either; blocked even with the telemetry kill switch on. */
+    private static final String[] OTHER_PATHS = {
+            "/tiktok/location/",           // location lookups
+            "/activity/detect/",           // location.tiktokv.com
+            "/on_device_ml/",              // ML tasks run on the phone
+            "/api/ad/splash/",             // ads shown on start
+            "/api/ad/v1/splash/",
+    };
+
     /** Hosts used only for telemetry. A leading dot matches the domain and its subdomains. */
     private static final String[] BLOCKED_HOSTS = {
             ".appsflyer.com", ".appsflyersdk.com",
@@ -70,6 +79,8 @@ final class TelemetryHook {
     private static final AtomicLong droppedEvents = new AtomicLong();
     private static final AtomicLong blockedRequests = new AtomicLong();
     private static final Set<String> logged = ConcurrentHashMap.newKeySet();
+    /** Exact addresses to fail, added at run time (StorageHook: unwanted Gecko bundles). */
+    private static final Set<String> blockedUrls = ConcurrentHashMap.newKeySet();
 
     /** Kill switch for diagnosing, e.g. if likes stop saving: `adb shell setprop debug.ttregion.telemetry 1`. */
     private static boolean allowed;
@@ -91,30 +102,34 @@ final class TelemetryHook {
             verbose = "1".equals(systemProperty("debug.ttregion.net"));
             if (allowed) {
                 XposedBridge.log(TAG + "telemetry allowed by debug.ttregion.telemetry=1");
-                return;
+            } else {
+                hookDns();
+                hookManifestOptOuts(packageName);
             }
-            hookDns();
-            hookManifestOptOuts(packageName);
         }
-        if (allowed) {
-            return;
-        }
-        if (cl != null && !eventsHooked) {
-            eventsHooked = hookAppLog(cl);
-        }
+        // The network filter also carries the non-telemetry blocks, so it is installed either way.
         if (cl != null && !netHooked) {
             netHooked = hookTtnet(cl);
         }
+        if (cl != null && !eventsHooked) {
+            eventsHooked = allowed || hookAppLog(cl);
+        }
         if (ctx != null && !sdksOff) {
             sdksOff = true;
-            disableAppsFlyer(cl, ctx);
+            if (!allowed) {
+                disableAppsFlyer(cl, ctx);
+            }
             XposedBridge.log(TAG + "events " + (eventsHooked ? "off" : "NOT HOOKED")
                     + ", network filter " + (netHooked ? "on" : "NOT HOOKED"));
         }
     }
 
+    static boolean verbose() {
+        return verbose;
+    }
+
     static synchronized boolean done() {
-        return allowed || eventsHooked && netHooked && sdksOff;
+        return eventsHooked && netHooked && sdksOff;
     }
 
     // --- 1. Event APIs ---------------------------------------------------------------------------
@@ -243,9 +258,12 @@ final class TelemetryHook {
                 if (reason != null) {
                     long n = blockedRequests.incrementAndGet();
                     if (!verbose) {
-                        logOnce("blocking " + reason + " (request #" + n + ")");
+                        logOnce("blocking " + reason);
+                        if (n % 500 == 0) {
+                            XposedBridge.log(TAG + "blocked " + n + " requests");
+                        }
                     }
-                    param.setThrowable(new IOException("telemetry blocked by TikTok Region Fix"));
+                    param.setThrowable(new IOException("blocked by TikTok Region Fix"));
                 }
             }
         }).size();
@@ -271,8 +289,17 @@ final class TelemetryHook {
         }
     }
 
+    static void blockUrl(String url) {
+        if (blockedUrls.size() < 5000) {
+            blockedUrls.add(stripQuery(url));
+        }
+    }
+
     /** Null when the request may go out, otherwise what matched. */
     static String blockReason(String url) {
+        if (!blockedUrls.isEmpty() && blockedUrls.contains(stripQuery(url))) {
+            return "unwanted Gecko bundle";
+        }
         int scheme = url.indexOf("://");
         if (scheme < 0) {
             return null;
@@ -286,6 +313,14 @@ final class TelemetryHook {
         }
         host = host.toLowerCase(Locale.ROOT);
         String path = pathStart < 0 ? "/" : url.substring(pathStart);
+        for (String p : OTHER_PATHS) {
+            if (path.startsWith(p)) {
+                return p;
+            }
+        }
+        if (allowed) {
+            return null;
+        }
         if (blockedHost(host)) {
             return host;
         }
