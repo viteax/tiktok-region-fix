@@ -1,6 +1,6 @@
 # TikTok Region Fix
 
-Xposed module (Vector/LSPosed, LSPatch) for TikTok: spoofs SIM/network country, cuts telemetry,
+Xposed module (Vector/LSPosed, LSPatch) for TikTok: spoofs SIM/network country, cuts monitoring and third-party trackers,
 cleans the feed, privacy and storage, shares/saves videos without watermark. User docs: README.md (Russian).
 
 ## Build, run, test
@@ -9,12 +9,13 @@ cleans the feed, privacy and storage, shares/saves videos without watermark. Use
 - Test phone: rooted Galaxy S22 (adb serial RF8T11A0CQT), Magisk + Vector, module scoped to TikTok.
   `adb install -r <apk>`, `am force-stop com.zhiliaoapp.musically`, relaunch; logs: `adb logcat | grep -E "TT[A-Z][a-z]+:"`.
 - Diagnostics: `adb shell setprop debug.ttregion.net 1` (every TTNet URL once, feed page ad counts, tab list);
-  `debug.ttregion.telemetry 1` turns the telemetry part off. Both reset on reboot.
+  the outcome of every watch report is logged too. `debug.ttregion.telemetry 1` turns the telemetry part off. Both reset on reboot.
 
 ## TikTok internals (checked on 48.1.2)
 - All TTNet/retrofit requests pass `com.bytedance.retrofit2.SsHttpCall.getResponseWithInterceptorChain()`;
   request in field `originalRequest`, URL in its field `url`.
 - Events: `com.ss.android.common.applog.AppLog` and `com.bytedance.applog.AppLog`, static, readable names.
+  Do not block them, `/service/2/app_log` or `/aweme/v1/aweme/stats`: recommendations learn from them (v0.3.0-v0.4.0 did).
 - Feed: `feed.model.FeedItemList` field `items`; `Aweme.isAd()/isSoftAd()/getRoomFeedCellStruct()`; `Video.getBitRate()`.
 - Top tabs: subclasses of `com.bytedance.tiktok.homepage.mainfragment.TopTabProtocol`. With the server tab
   config TikTok ignores `enable()`; every tab list is a `kotlin.Pair(keys, protocols)` – filtered there.

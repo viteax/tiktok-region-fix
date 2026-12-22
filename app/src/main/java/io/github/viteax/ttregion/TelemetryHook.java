@@ -5,12 +5,8 @@ import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,30 +18,30 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * Cuts TikTok's analytics: event tracking, performance/crash monitoring and third-party trackers.
+ * Cuts the telemetry the feed does not need: performance/crash monitoring and third-party trackers.
  *
- * 1. At the source: the AppLog event APIs (both SDK generations) do nothing, so events are not even
- *    built, stored in AppLog's database or batched – this also saves CPU, disk and battery.
- * 2. Third-party SDKs are switched off through their own opt-outs (AppsFlyer API, Firebase/Google/Facebook
+ * 1. Third-party SDKs are switched off through their own opt-outs (AppsFlyer API, Firebase/Google/Facebook
  *    manifest flags).
- * 3. Backstop in the network layer: TTNet requests to the event, monitoring and crash endpoints fail
+ * 2. Backstop in the network layer: TTNet requests to the monitoring and crash endpoints fail
  *    before leaving the phone, and the trackers' hosts do not resolve.
  *
- * Left alone on purpose: device registration (/service/2/device_register/), log/app settings and the
+ * Watch events must go out: recommendations learn from them (what was watched, for how long, what was
+ * skipped). They are AppLog events (/service/2/app_log) and play reports (/aweme/v1/aweme/stats).
+ * v0.3.0-v0.4.0 dropped both, and the feed stopped adapting.
+ *
+ * Also left alone: device registration (/service/2/device_register/), log/app settings and the
  * anti-fraud SDK (metasec). Without them TikTok stops working or treats the account as a bot.
  */
 final class TelemetryHook {
 
     private static final String TAG = "TTPrivacy: ";
 
-    /** TTNet request paths that only carry telemetry. Matched as prefixes. */
+    /** TTNet request paths of telemetry the feed does not need. Matched as prefixes. */
     private static final String[] BLOCKED_PATHS = {
-            "/service/2/app_log",          // AppLog event batches (log*.tiktokv.com, rtlog.tiktokv.com)
             "/monitor/collect",            // APM / Slardar: performance, exceptions, crashes, custom monitors
             "/monitor_browser/collect",    // the same for WebViews
             "/apm/",                       // APM uploads
             "/track_event",                // cp-rp.tiktokv.com event tracking
-            "/aweme/v1/aweme/stats",       // per-video play reports
             "/tiktok/v1/screen_time/upload", // usage time
     };
 
@@ -71,12 +67,9 @@ final class TelemetryHook {
     private static final String[] MONITOR_DOMAINS = {"tiktokv.com", "tiktokv.us", "tiktokv.eu",
             "isnssdk.com", "byteoversea.com", "zijieapi.com"};
 
-    private static final Set<String> OLD_APPLOG_EVENTS = new HashSet<>(Arrays.asList(
-            "onEvent", "onEventInternal", "recordMiscLog"));
-    private static final Set<String> NEW_APPLOG_EVENTS = new HashSet<>(Arrays.asList(
-            "onEvent", "onEventV3", "onEventV3WithView", "onInternalEventV3", "onMiscEvent"));
+    /** What recommendations learn from; in verbose mode the outcome of these requests is logged. */
+    private static final String[] WATCH_PATHS = {"/service/2/app_log", "/aweme/v1/aweme/stats"};
 
-    private static final AtomicLong droppedEvents = new AtomicLong();
     private static final AtomicLong blockedRequests = new AtomicLong();
     private static final Set<String> logged = ConcurrentHashMap.newKeySet();
     /** Exact addresses to fail, added at run time (StorageHook: unwanted Gecko bundles). */
@@ -85,7 +78,6 @@ final class TelemetryHook {
     /** Kill switch for diagnosing, e.g. if likes stop saving: `adb shell setprop debug.ttregion.telemetry 1`. */
     private static boolean allowed;
     private static boolean dnsHooked;
-    private static boolean eventsHooked;
     private static boolean netHooked;
     private static boolean sdksOff;
     /** `adb shell setprop debug.ttregion.net 1`, then restart TikTok: logs every TTNet host and path once. */
@@ -111,16 +103,12 @@ final class TelemetryHook {
         if (cl != null && !netHooked) {
             netHooked = hookTtnet(cl);
         }
-        if (cl != null && !eventsHooked) {
-            eventsHooked = allowed || hookAppLog(cl);
-        }
         if (ctx != null && !sdksOff) {
             sdksOff = true;
             if (!allowed) {
                 disableAppsFlyer(cl, ctx);
             }
-            XposedBridge.log(TAG + "events " + (eventsHooked ? "off" : "NOT HOOKED")
-                    + ", network filter " + (netHooked ? "on" : "NOT HOOKED"));
+            XposedBridge.log(TAG + "watch events allowed, network filter " + (netHooked ? "on" : "NOT HOOKED"));
         }
     }
 
@@ -129,59 +117,10 @@ final class TelemetryHook {
     }
 
     static synchronized boolean done() {
-        return eventsHooked && netHooked && sdksOff;
+        return netHooked && sdksOff;
     }
 
-    // --- 1. Event APIs ---------------------------------------------------------------------------
-
-    private static boolean hookAppLog(ClassLoader cl) {
-        int n = noopVoidStatics(cl, "com.ss.android.common.applog.AppLog", OLD_APPLOG_EVENTS)
-                + noopVoidStatics(cl, "com.bytedance.applog.AppLog", NEW_APPLOG_EVENTS);
-        return n > 0;
-    }
-
-    /** Replaces the named static void methods with no-ops; returns how many were hooked. */
-    private static int noopVoidStatics(ClassLoader cl, String className, Set<String> names) {
-        Class<?> c = XposedHelpers.findClassIfExists(className, cl);
-        if (c == null) {
-            return 0;
-        }
-        XC_MethodHook drop = new XC_MethodReplacement() {
-            @Override
-            protected Object replaceHookedMethod(MethodHookParam param) {
-                long n = droppedEvents.incrementAndGet();
-                if (verbose || n == 1 || n % 1000 == 0) {
-                    XposedBridge.log(TAG + "dropped " + n + " events, last: " + eventName(param));
-                }
-                return null;
-            }
-        };
-        int n = 0;
-        for (Method m : c.getDeclaredMethods()) {
-            if (names.contains(m.getName()) && Modifier.isStatic(m.getModifiers())
-                    && m.getReturnType() == void.class) {
-                try {
-                    XposedBridge.hookMethod(m, drop);
-                    n++;
-                } catch (Throwable t) {
-                    XposedBridge.log(TAG + "cannot hook " + m + ": " + t);
-                }
-            }
-        }
-        XposedBridge.log(TAG + c.getName() + ": " + n + " event methods silenced");
-        return n;
-    }
-
-    private static String eventName(XC_MethodHook.MethodHookParam param) {
-        for (Object a : param.args) {
-            if (a instanceof String) {
-                return param.method.getName() + "(" + a + ")";
-            }
-        }
-        return param.method.getName();
-    }
-
-    // --- 2. Third-party SDKs ---------------------------------------------------------------------
+    // --- 1. Third-party SDKs ---------------------------------------------------------------------
 
     private static void disableAppsFlyer(ClassLoader cl, Context ctx) {
         try {
@@ -235,7 +174,7 @@ final class TelemetryHook {
         }
     }
 
-    // --- 3. Network backstop ---------------------------------------------------------------------
+    // --- 2. Network backstop ---------------------------------------------------------------------
 
     /** Every TTNet (retrofit) request, sync or async, goes through SsHttpCall.getResponseWithInterceptorChain. */
     private static boolean hookTtnet(ClassLoader cl) {
@@ -266,8 +205,36 @@ final class TelemetryHook {
                     param.setThrowable(new IOException("blocked by TikTok Region Fix"));
                 }
             }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (!verbose) {
+                    return;
+                }
+                Object request = XposedHelpers.getObjectField(param.thisObject, "originalRequest");
+                Object url = request == null ? null : XposedHelpers.getObjectField(request, "url");
+                if (!(url instanceof String)) {
+                    return;
+                }
+                for (String p : WATCH_PATHS) {
+                    if (((String) url).contains(p)) {
+                        XposedBridge.log(TAG + "watch report " + stripQuery((String) url) + " -> " + outcome(param));
+                    }
+                }
+            }
         }).size();
         return n > 0;
+    }
+
+    private static String outcome(XC_MethodHook.MethodHookParam param) {
+        if (param.hasThrowable()) {
+            return "failed: " + param.getThrowable();
+        }
+        try {
+            return "HTTP " + XposedHelpers.callMethod(param.getResult(), "code");
+        } catch (Throwable t) {
+            return "sent";
+        }
     }
 
     private static void hookDns() {
