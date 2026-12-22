@@ -5,6 +5,8 @@ import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Locale;
@@ -230,11 +232,33 @@ final class TelemetryHook {
         if (param.hasThrowable()) {
             return "failed: " + param.getThrowable();
         }
-        try {
-            return "HTTP " + XposedHelpers.callMethod(param.getResult(), "code");
-        } catch (Throwable t) {
-            return "sent";
+        int status = httpStatus(param.getResult(), 2);
+        return status > 0 ? "HTTP " + status : "sent, status unknown";
+    }
+
+    /** Accessors are renamed by R8, so look for an int that can be a status in the response and what it wraps. */
+    private static int httpStatus(Object o, int depth) {
+        if (o == null || !o.getClass().getName().startsWith("com.bytedance.")) {
+            return 0;
         }
+        for (Class<?> k = o.getClass(); k != null && k != Object.class; k = k.getSuperclass()) {
+            for (Field f : k.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                try {
+                    f.setAccessible(true);
+                    int v = f.getType() == int.class ? f.getInt(o)
+                            : depth > 0 && !f.getType().isPrimitive() ? httpStatus(f.get(o), depth - 1) : 0;
+                    if (v >= 100 && v < 600) {
+                        return v;
+                    }
+                } catch (Throwable ignored) {
+                    // not readable, try the next field
+                }
+            }
+        }
+        return 0;
     }
 
     private static void hookDns() {
