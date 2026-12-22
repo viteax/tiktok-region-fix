@@ -232,14 +232,26 @@ final class TelemetryHook {
         if (param.hasThrowable()) {
             return "failed: " + param.getThrowable();
         }
-        int status = httpStatus(param.getResult(), 2);
-        return status > 0 ? "HTTP " + status : "sent, status unknown";
+        StringBuilder sb = new StringBuilder();
+        describe(param.getResult(), 3, sb);
+        return sb.length() == 0 ? "sent, response unknown" : sb.toString();
     }
 
-    /** Accessors are renamed by R8, so look for an int that can be a status in the response and what it wraps. */
-    private static int httpStatus(Object o, int depth) {
-        if (o == null || !o.getClass().getName().startsWith("com.bytedance.")) {
-            return 0;
+    /** Accessors are renamed by R8, so collect what looks like a status or a text body from the fields. */
+    private static void describe(Object o, int depth, StringBuilder sb) {
+        if (o == null || sb.length() > 400) {
+            return;
+        }
+        if (o instanceof String) {
+            String s = (String) o;
+            if (!s.startsWith("http")) {
+                sb.append(" '").append(s, 0, Math.min(s.length(), 120)).append("'");
+            }
+            return;
+        }
+        String name = o.getClass().getName();
+        if (depth == 0 || o.getClass().isArray() || name.startsWith("java") || name.startsWith("android")) {
+            return;
         }
         for (Class<?> k = o.getClass(); k != null && k != Object.class; k = k.getSuperclass()) {
             for (Field f : k.getDeclaredFields()) {
@@ -248,17 +260,19 @@ final class TelemetryHook {
                 }
                 try {
                     f.setAccessible(true);
-                    int v = f.getType() == int.class ? f.getInt(o)
-                            : depth > 0 && !f.getType().isPrimitive() ? httpStatus(f.get(o), depth - 1) : 0;
-                    if (v >= 100 && v < 600) {
-                        return v;
+                    if (f.getType() == int.class) {
+                        int v = f.getInt(o);
+                        if (v >= 100 && v < 600) {
+                            sb.append(" HTTP ").append(v);
+                        }
+                    } else if (!f.getType().isPrimitive()) {
+                        describe(f.get(o), depth - 1, sb);
                     }
                 } catch (Throwable ignored) {
                     // not readable, try the next field
                 }
             }
         }
-        return 0;
     }
 
     private static void hookDns() {
